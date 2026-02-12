@@ -1,4 +1,4 @@
-﻿import { useMemo, useState } from 'react'
+﻿import { useEffect, useMemo, useState } from 'react'
 import './App.css'
 
 const priorityKeys = ['low', 'normal', 'high', 'critical']
@@ -36,8 +36,11 @@ const locales = {
     location: 'Location',
     notes: 'Notes',
     save: 'Save event',
+    saving: 'Saving...',
     scheduledFor: 'Scheduled for',
     language: 'Language',
+    loadError: 'Could not load events from server.',
+    saveError: 'Could not save event.',
   },
   pt: {
     code: 'pt-BR',
@@ -72,10 +75,16 @@ const locales = {
     location: 'Local',
     notes: 'Notas',
     save: 'Salvar evento',
+    saving: 'Salvando...',
     scheduledFor: 'Agendado para',
     language: 'Idioma',
+    loadError: 'Não foi possível carregar os eventos do servidor.',
+    saveError: 'Não foi possível salvar o evento.',
   },
 }
+
+const rawApiUrl = import.meta.env.VITE_API_URL
+const API_BASE_URL = rawApiUrl && rawApiUrl.trim() ? rawApiUrl.trim().replace(/\/+$/, '') : 'http://localhost:8001'
 
 function startOfMonth(date) {
   return new Date(date.getFullYear(), date.getMonth(), 1)
@@ -129,12 +138,41 @@ function formatDateInput(date) {
   return date.toISOString().slice(0, 10)
 }
 
+function mapApiEventToUiEvent(apiEvent) {
+  return {
+    id: apiEvent.id,
+    title: apiEvent.title,
+    priority: apiEvent.priority,
+    startDate: apiEvent.start_date,
+    startTime: (apiEvent.start_time || '').slice(0, 5),
+    endDate: apiEvent.end_date,
+    endTime: (apiEvent.end_time || '').slice(0, 5),
+    location: apiEvent.location || '',
+    notes: apiEvent.notes || '',
+  }
+}
+
+function mapUiEventToApiPayload(uiEvent) {
+  return {
+    title: uiEvent.title,
+    priority: uiEvent.priority,
+    start_date: uiEvent.startDate,
+    start_time: `${uiEvent.startTime}:00`,
+    end_date: uiEvent.endDate,
+    end_time: `${uiEvent.endTime}:00`,
+    location: uiEvent.location,
+    notes: uiEvent.notes,
+  }
+}
+
 function App() {
   const [currentMonth, setCurrentMonth] = useState(() => startOfMonth(new Date()))
   const [events, setEvents] = useState([])
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [selectedDate, setSelectedDate] = useState(() => new Date())
   const [language, setLanguage] = useState('pt')
+  const [errorMessage, setErrorMessage] = useState('')
+  const [isSaving, setIsSaving] = useState(false)
   const copy = locales[language]
   const [formData, setFormData] = useState({
     title: '',
@@ -148,6 +186,25 @@ function App() {
   })
 
   const calendarDays = useMemo(() => getCalendarDays(currentMonth), [currentMonth])
+
+  useEffect(() => {
+    async function loadEvents() {
+      setErrorMessage('')
+      try {
+        const url = `${API_BASE_URL}/events`
+        const response = await fetch(url)
+        if (!response.ok) {
+          throw new Error(`${copy.loadError} (${response.status} em ${url})`)
+        }
+        const data = await response.json()
+        setEvents(data.map(mapApiEventToUiEvent))
+      } catch (error) {
+        setErrorMessage(error.message || copy.loadError)
+      }
+    }
+
+    loadEvents()
+  }, [copy.loadError])
 
   const eventsByDay = useMemo(() => {
     return events.reduce((acc, event) => {
@@ -178,22 +235,38 @@ function App() {
     setFormData((prev) => ({ ...prev, [name]: value }))
   }
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault()
-    if (!formData.title.trim()) return
+    if (!formData.title.trim() || isSaving) return
 
-    const newEvent = {
-      id: crypto.randomUUID(),
-      ...formData,
+    setIsSaving(true)
+    setErrorMessage('')
+    try {
+      const url = `${API_BASE_URL}/events`
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(mapUiEventToApiPayload(formData)),
+      })
+
+      if (!response.ok) {
+        throw new Error(`${copy.saveError} (${response.status} em ${url})`)
+      }
+
+      const savedEvent = await response.json()
+      setEvents((prev) => [...prev, mapApiEventToUiEvent(savedEvent)])
+      setIsModalOpen(false)
+      setFormData((prev) => ({
+        ...prev,
+        title: '',
+        location: '',
+        notes: '',
+      }))
+    } catch (error) {
+      setErrorMessage(error.message || copy.saveError)
+    } finally {
+      setIsSaving(false)
     }
-    setEvents((prev) => [...prev, newEvent])
-    setIsModalOpen(false)
-    setFormData((prev) => ({
-      ...prev,
-      title: '',
-      location: '',
-      notes: '',
-    }))
   }
 
   return (
@@ -273,6 +346,7 @@ function App() {
               <i className="bi bi-calendar-event" aria-hidden="true" /> {copy.upcoming}
             </h3>
             <p className="muted-text">{copy.upcomingHint}</p>
+            {errorMessage ? <p className="empty">{errorMessage}</p> : null}
             <div className="event-list">
               {events.length === 0 ? (
                 <p className="empty">{copy.empty}</p>
@@ -288,7 +362,7 @@ function App() {
                         <span>{eventItem.startDate} · {eventItem.startTime}</span>
                       </div>
                       <span className={`pill priority-${eventItem.priority}`}>
-                        {copy.priorityLabels[eventItem.priority]}
+                        {copy.priorityLabels[eventItem.priority] ?? eventItem.priority}
                       </span>
                     </div>
                   ))
@@ -370,8 +444,8 @@ function App() {
                 <p className="muted-text">
                   {copy.scheduledFor} {selectedDate.toLocaleDateString(copy.code, { dateStyle: 'full' })}
                 </p>
-                <button className="primary" type="submit">
-                  <i className="bi bi-check2-circle" aria-hidden="true" /> {copy.save}
+                <button className="primary" type="submit" disabled={isSaving}>
+                  <i className="bi bi-check2-circle" aria-hidden="true" /> {isSaving ? copy.saving : copy.save}
                 </button>
               </footer>
             </form>
