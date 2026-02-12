@@ -269,7 +269,7 @@ button.ghost {
   gap: 12px;
 }
 
-.event-item span {
+.event-item > div span {
   display: block;
   color: var(--muted);
   font-size: 0.85rem;
