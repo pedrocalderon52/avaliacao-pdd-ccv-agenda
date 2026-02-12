@@ -373,6 +373,46 @@ button.ghost {
   justify-content: space-between;
 }
 
+.auth-shell {
+  display: grid;
+  place-items: center;
+}
+
+.auth-card {
+  width: min(420px, 100%);
+}
+
+.auth-card h2 {
+  margin: 4px 0 8px;
+  font-family: 'Fraunces', serif;
+}
+
+.auth-form {
+  margin-top: 14px;
+  display: grid;
+  gap: 12px;
+}
+
+.auth-form label {
+  display: grid;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.auth-form input {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  font-family: 'Space Grotesk', sans-serif;
+  font-size: 0.95rem;
+}
+
+.auth-switch {
+  margin-top: 12px;
+  width: 100%;
+}
+
 @media (max-width: 980px) {
   .layout {
     grid-template-columns: 1fr;

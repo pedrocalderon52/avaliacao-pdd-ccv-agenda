@@ -7,6 +7,27 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 PRIORITY_VALUES = {"low", "normal", "high", "critical"}
 
 
+class UserRegister(BaseModel):
+    username: str = Field(min_length=3, max_length=50, pattern=r"^[a-zA-Z0-9_.-]+$")
+    password: str = Field(min_length=8, max_length=72)
+
+
+class UserLogin(BaseModel):
+    username: str = Field(min_length=3, max_length=50)
+    password: str = Field(min_length=1, max_length=72)
+
+
+class UserRead(BaseModel):
+    id: int
+    username: str
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserRead
+
+
 class EventBase(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     priority: str = "normal"

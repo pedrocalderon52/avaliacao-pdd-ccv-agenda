@@ -2,6 +2,10 @@
 import './App.css'
 
 const priorityKeys = ['low', 'normal', 'high', 'critical']
+const TOKEN_STORAGE_KEY = 'agenda_auth_token'
+const rawApiUrl = import.meta.env.VITE_API_URL
+const API_BASE_URL = rawApiUrl && rawApiUrl.trim() ? rawApiUrl.trim().replace(/\/+$/, '') : 'http://localhost:8001'
+
 const locales = {
   en: {
     code: 'en-US',
@@ -41,6 +45,18 @@ const locales = {
     language: 'Language',
     loadError: 'Could not load events from server.',
     saveError: 'Could not save event.',
+    loginTitle: 'Sign in',
+    registerTitle: 'Create account',
+    authHint: 'Use your account to access your private calendar.',
+    username: 'Username',
+    password: 'Password',
+    login: 'Login',
+    register: 'Register',
+    switchToRegister: 'No account? Register',
+    switchToLogin: 'Already have an account? Login',
+    logout: 'Logout',
+    authError: 'Authentication failed.',
+    welcome: 'Welcome',
   },
   pt: {
     code: 'pt-BR',
@@ -80,11 +96,20 @@ const locales = {
     language: 'Idioma',
     loadError: 'Não foi possível carregar os eventos do servidor.',
     saveError: 'Não foi possível salvar o evento.',
+    loginTitle: 'Entrar',
+    registerTitle: 'Criar conta',
+    authHint: 'Use sua conta para acessar sua agenda privada.',
+    username: 'Usuário',
+    password: 'Senha',
+    login: 'Entrar',
+    register: 'Registrar',
+    switchToRegister: 'Não tem conta? Registrar',
+    switchToLogin: 'Já tem conta? Entrar',
+    logout: 'Sair',
+    authError: 'Falha na autenticação.',
+    welcome: 'Bem-vindo',
   },
 }
-
-const rawApiUrl = import.meta.env.VITE_API_URL
-const API_BASE_URL = rawApiUrl && rawApiUrl.trim() ? rawApiUrl.trim().replace(/\/+$/, '') : 'http://localhost:8001'
 
 function startOfMonth(date) {
   return new Date(date.getFullYear(), date.getMonth(), 1)
@@ -173,6 +198,12 @@ function App() {
   const [language, setLanguage] = useState('pt')
   const [errorMessage, setErrorMessage] = useState('')
   const [isSaving, setIsSaving] = useState(false)
+  const [token, setToken] = useState(() => localStorage.getItem(TOKEN_STORAGE_KEY) || '')
+  const [currentUser, setCurrentUser] = useState(null)
+  const [authMode, setAuthMode] = useState('login')
+  const [authError, setAuthError] = useState('')
+  const [authForm, setAuthForm] = useState({ username: '', password: '' })
+  const [isAuthLoading, setIsAuthLoading] = useState(false)
   const copy = locales[language]
   const [formData, setFormData] = useState({
     title: '',
@@ -187,24 +218,73 @@ function App() {
 
   const calendarDays = useMemo(() => getCalendarDays(currentMonth), [currentMonth])
 
+  async function requestApi(path, options = {}) {
+    const headers = { ...(options.headers || {}) }
+    if (token) headers.Authorization = `Bearer ${token}`
+
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      headers,
+    })
+
+    if (response.status === 401) {
+      localStorage.removeItem(TOKEN_STORAGE_KEY)
+      setToken('')
+      setCurrentUser(null)
+      setEvents([])
+      throw new Error(copy.authError)
+    }
+
+    return response
+  }
+
+  async function loadEvents() {
+    if (!token) return
+
+    setErrorMessage('')
+    try {
+      const response = await requestApi('/events')
+      if (!response.ok) {
+        throw new Error(`${copy.loadError} (${response.status})`)
+      }
+      const data = await response.json()
+      setEvents(data.map(mapApiEventToUiEvent))
+    } catch (error) {
+      setErrorMessage(error.message || copy.loadError)
+    }
+  }
+
   useEffect(() => {
-    async function loadEvents() {
-      setErrorMessage('')
+    async function resolveSession() {
+      if (!token) return
+      setIsAuthLoading(true)
+      setAuthError('')
       try {
-        const url = `${API_BASE_URL}/events`
-        const response = await fetch(url)
-        if (!response.ok) {
-          throw new Error(`${copy.loadError} (${response.status} em ${url})`)
-        }
-        const data = await response.json()
-        setEvents(data.map(mapApiEventToUiEvent))
-      } catch (error) {
-        setErrorMessage(error.message || copy.loadError)
+        const response = await fetch(`${API_BASE_URL}/auth/me`, {
+          headers: { Authorization: `Bearer ${token}` },
+        })
+
+        if (!response.ok) throw new Error(copy.authError)
+
+        const user = await response.json()
+        setCurrentUser(user)
+      } catch {
+        localStorage.removeItem(TOKEN_STORAGE_KEY)
+        setToken('')
+        setCurrentUser(null)
+      } finally {
+        setIsAuthLoading(false)
       }
     }
 
-    loadEvents()
-  }, [copy.loadError])
+    resolveSession()
+  }, [token, copy.authError])
+
+  useEffect(() => {
+    if (token && currentUser) {
+      loadEvents()
+    }
+  }, [token, currentUser])
 
   const eventsByDay = useMemo(() => {
     return events.reduce((acc, event) => {
@@ -235,6 +315,66 @@ function App() {
     setFormData((prev) => ({ ...prev, [name]: value }))
   }
 
+  function handleAuthChange(event) {
+    const { name, value } = event.target
+    setAuthForm((prev) => ({ ...prev, [name]: value }))
+  }
+
+  async function handleAuthSubmit(event) {
+    event.preventDefault()
+    if (!authForm.username.trim() || !authForm.password) return
+
+    setIsAuthLoading(true)
+    setAuthError('')
+    try {
+      if (authMode === 'register') {
+        const registerResponse = await fetch(`${API_BASE_URL}/auth/register`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            username: authForm.username.trim(),
+            password: authForm.password,
+          }),
+        })
+
+        if (!registerResponse.ok && registerResponse.status !== 409) {
+          throw new Error(copy.authError)
+        }
+      }
+
+      const loginResponse = await fetch(`${API_BASE_URL}/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          username: authForm.username.trim(),
+          password: authForm.password,
+        }),
+      })
+
+      if (!loginResponse.ok) throw new Error(copy.authError)
+
+      const data = await loginResponse.json()
+      localStorage.setItem(TOKEN_STORAGE_KEY, data.access_token)
+      setToken(data.access_token)
+      setCurrentUser(data.user)
+      setAuthForm({ username: '', password: '' })
+      setAuthMode('login')
+    } catch {
+      setAuthError(copy.authError)
+    } finally {
+      setIsAuthLoading(false)
+    }
+  }
+
+  function handleLogout() {
+    localStorage.removeItem(TOKEN_STORAGE_KEY)
+    setToken('')
+    setCurrentUser(null)
+    setEvents([])
+    setErrorMessage('')
+    setIsModalOpen(false)
+  }
+
   async function handleSubmit(event) {
     event.preventDefault()
     if (!formData.title.trim() || isSaving) return
@@ -242,15 +382,14 @@ function App() {
     setIsSaving(true)
     setErrorMessage('')
     try {
-      const url = `${API_BASE_URL}/events`
-      const response = await fetch(url, {
+      const response = await requestApi('/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(mapUiEventToApiPayload(formData)),
       })
 
       if (!response.ok) {
-        throw new Error(`${copy.saveError} (${response.status} em ${url})`)
+        throw new Error(`${copy.saveError} (${response.status})`)
       }
 
       const savedEvent = await response.json()
@@ -269,13 +408,71 @@ function App() {
     }
   }
 
+  if (!token || !currentUser) {
+    return (
+      <div className="page auth-shell">
+        <div className="panel-card auth-card">
+          <p className="eyebrow">Agenda</p>
+          <h2>{authMode === 'login' ? copy.loginTitle : copy.registerTitle}</h2>
+          <p className="muted-text">{copy.authHint}</p>
+
+          <form onSubmit={handleAuthSubmit} className="auth-form">
+            <label>
+              {copy.username}
+              <input
+                type="text"
+                name="username"
+                value={authForm.username}
+                onChange={handleAuthChange}
+                autoComplete="username"
+                minLength={3}
+                required
+              />
+            </label>
+            <label>
+              {copy.password}
+              <input
+                type="password"
+                name="password"
+                value={authForm.password}
+                onChange={handleAuthChange}
+                autoComplete={authMode === 'login' ? 'current-password' : 'new-password'}
+                minLength={8}
+                required
+              />
+            </label>
+
+            {authError ? <p className="empty">{authError}</p> : null}
+
+            <button className="primary" type="submit" disabled={isAuthLoading}>
+              {isAuthLoading ? copy.saving : authMode === 'login' ? copy.login : copy.register}
+            </button>
+          </form>
+
+          <button
+            className="ghost auth-switch"
+            type="button"
+            onClick={() => {
+              setAuthMode((prev) => (prev === 'login' ? 'register' : 'login'))
+              setAuthError('')
+            }}
+          >
+            {authMode === 'login' ? copy.switchToRegister : copy.switchToLogin}
+          </button>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="page">
       <header className="topbar">
         <div>
           <p className="eyebrow">Agenda</p>
           <h1>{copy.title}</h1>
-          <p className="subtitle">{copy.subtitle}</p>
+          <p className="subtitle">
+            {copy.subtitle} {copy.welcome}, {currentUser.username}.
+          </p>
         </div>
         <div className="topbar-actions">
           <button className="ghost" type="button" onClick={() => setCurrentMonth(addMonths(currentMonth, -1))}>
@@ -290,6 +487,9 @@ function App() {
             onClick={() => setLanguage((prev) => (prev === 'pt' ? 'en' : 'pt'))}
           >
             <i className="bi bi-translate" aria-hidden="true" /> {copy.language}: {locales[language].label}
+          </button>
+          <button className="ghost" type="button" onClick={handleLogout}>
+            <i className="bi bi-box-arrow-right" aria-hidden="true" /> {copy.logout}
           </button>
           <button className="primary" type="button" onClick={() => openNewEvent(new Date())}>
             <i className="bi bi-plus-lg" aria-hidden="true" /> {copy.newEvent}
